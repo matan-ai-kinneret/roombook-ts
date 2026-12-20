@@ -1,0 +1,6 @@
+{
+  "testRunner": "vitest",
+  "mutate": ["src/rules.ts"],
+  "reporters": ["clear-text", "progress"],
+  "inPlace": true
+}

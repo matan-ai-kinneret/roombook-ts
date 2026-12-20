@@ -1,0 +1,505 @@
+diff --git a/.claude/hooks/protect-files.mjs b/.claude/hooks/protect-files.mjs
+index baa427b..96aebf6 100644
+--- a/.claude/hooks/protect-files.mjs
++++ b/.claude/hooks/protect-files.mjs
+@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
+ import path from "node:path";
+ 
+ // Add your own: e.g. "docs/arena/core-rules.md" (the arena's fixed rules).
+-const PROTECTED_FILES = [".env"];
++const PROTECTED_FILES = [".env", "docs/arena/core-rules.md"];
+ const PROTECTED_DIRS_JSON = ["data"]; // data/*.json is runtime data (ADR 0001)
+ 
+ let event;
+diff --git a/.claude/settings.json b/.claude/settings.json
+new file mode 100644
+index 0000000..4fae4f3
+--- /dev/null
++++ b/.claude/settings.json
+@@ -0,0 +1,44 @@
++{
++  "permissions": {
++    "allow": [
++      "Bash(npm test *)",
++      "Bash(npm run lint *)",
++      "Bash(git diff *)",
++      "Bash(git status *)"
++    ],
++    "ask": [
++      "Bash(git commit *)",
++      "Bash(npm install *)"
++    ],
++    "deny": [
++      "Bash(git push *)",
++      "Edit(tests/**)"
++    ]
++  },
++  "hooks": {
++    "PreToolUse": [
++      {
++        "matcher": "Edit|Write",
++        "hooks": [
++          {
++            "type": "command",
++            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-files.mjs\"",
++            "onFailure": "block"
++          }
++        ]
++      }
++    ],
++    "PostToolUse": [
++      {
++        "matcher": "Edit|Write",
++        "hooks": [
++          {
++            "type": "command",
++            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/run-tests.mjs\"",
++            "timeout": 120
++          }
++        ]
++      }
++    ]
++  }
++}
+\ No newline at end of file
+diff --git a/CLAUDE.md b/CLAUDE.md
+new file mode 100644
+index 0000000..2f0a7dc
+--- /dev/null
++++ b/CLAUDE.md
+@@ -0,0 +1,15 @@
++# roombook — instructions for the agent
++
++## Project
++Study-room booking for the Kinneret College library. TypeScript on Node 20, no runtime dependencies, vitest.
++Source of truth for rules R1–R5: @docs/specs/0000-booking-rules.md
++
++## Commands
++- Tests: `npm test`
++- Lint (type check): `npm run lint`
++- CLI: `npx tsx src/cli.ts free --room R101 --day 2026-12-06 --minutes 60`
++
++## Working rules for the agent
++- Allowed without asking: read files, run tests and lint, edit src/ and tests/.
++- Needs approval: installing a package, changing package.json, deleting a file, git commit.
++- Never: touch .env or keys, push to main, change an existing test to make it pass, edit data/*.json.
+diff --git a/docs/plans/0003-waitlist-tasks.md b/docs/plans/0003-waitlist-tasks.md
+new file mode 100644
+index 0000000..5513d61
+--- /dev/null
++++ b/docs/plans/0003-waitlist-tasks.md
+@@ -0,0 +1,69 @@
++# Spec 0003 — Waitlist: task list
++
++Spec: docs/specs/0003-waitlist.md · Issue #3 · Service layer only (no CLI).
++Saved on approval as: docs/plans/0003-waitlist-tasks.md
++
++## Ground rules
++- Tests are written once, in W1, and never edited in W2–W5. If a test looks wrong, stop and revise the plan, not the test.
++- Nothing in `data/` is touched. JsonStore tests use a temp dir (same pattern as tests/service.test.ts).
++- `src/rules.ts` is not changed by this spec.
++- "Green" = the existing suite plus every W1 test that the task is responsible for. W1 tests not yet owned by a task are still red by design. After W5 the whole suite is green and `npm run lint` is clean.
++
++## Precondition (not a W task)
++Issue #1: `overlaps()` in src/rules.ts uses `<=`, so back-to-back bookings count as overlapping, against R3. Fix it separately (own commit, own tests) before or alongside W5. The W1 tests avoid back-to-back slots, so they pass either way.
++
++## Tasks
++
++### W1 — Write the failing tests
++- Covers: AC1–AC8, plus a JsonStore waitlist round trip (supporting, not an AC).
++- Files: `tests/waitlist.test.ts` (new). `tests/helpers.ts` is not edited; local helpers go in the new file. Uses `MemoryStore` directly so tests can read `loadWaitlist()`.
++- Tests:
++  - AC1: join a taken slot returns position 1 and creates one entry; a second student gets position 2.
++  - AC2: free slot throws `WaitlistError` `NOT_FULL`; no entry created.
++  - AC3: R102 (capacity 2), group of 3, throws `OVER_CAPACITY`; no entry created.
++  - AC4: same student joins twice, throws `ALREADY_WAITING`; original entry and position unchanged.
++  - AC5: A, B, C get 1, 2, 3; non-member gets `null`.
++  - AC6: B leaves, then C is 2 and A is 1; leaving when not on the list returns `false` and changes nothing.
++  - AC7: cancel, first in line gets an active booking, entry removed, others keep order.
++  - AC8: first student has 2 active bookings that day, so is skipped and keeps their place and the next student gets the room; if nobody passes, the room stays free and all entries remain.
++  - JsonStore: `saveWaitlist` then `loadWaitlist` round trips and writes `waitlist.json` in snake_case; a missing file loads as `[]`.
++- Done when: the existing suite is green; the new tests run and fail for the right reason (missing feature, not a syntax error). `npm run lint` is red until W3 because the tests import types that do not exist yet.
++
++### W2 — Model and storage
++- Covers: the JsonStore round-trip test. This prepares AC1–AC8, which all depend on storage.
++- Files: `src/models.ts` (add `WaitlistEntry`), `src/store.ts` (`Store.loadWaitlist` / `saveWaitlist`; `MemoryStore` copies entries like it does for bookings; `JsonStore` reads and writes `waitlist.json`, snake_case, missing file gives `[]`, `start`/`end` through `at` / `toLocalIso`).
++- Done when: JsonStore and MemoryStore waitlist tests are green; the existing suite is still green.
++
++### W3 — Join the waitlist
++- Covers: AC1, AC2, AC3, AC4.
++- Files: `src/service.ts` only (add `WaitlistError` with code `NOT_FULL` | `OVER_CAPACITY` | `ALREADY_WAITING`; add `joinWaitlist`).
++- Behaviour:
++  - Room is looked up with `this.room()` (unknown room throws `UnknownRoom`).
++  - Taken means an active booking in the same room that `overlaps()` the slot.
++  - `seq` = highest existing `seq` + 1, over all entries.
++  - Check order: `NOT_FULL`, then `OVER_CAPACITY`, then `ALREADY_WAITING`. The spec does not say what happens when several apply, so no test pins this order.
++  - Nothing is saved on failure.
++  - Returns `{ entry, position }`.
++- Done when: AC1–AC4 tests are green; `npm run lint` is clean; the existing suite is still green.
++
++### W4 — Position and leave
++- Covers: AC5, AC6.
++- Files: `src/service.ts` only (add `waitlistPosition`, `leaveWaitlist`, and one private slot-matching helper that W3's join reuses; the slot-matching helper compares room, start and end by `getTime()`).
++- Behaviour: position is the 1-based place among entries of the same slot, ordered by `seq`, or `null` if not waiting. Leave removes the entry and returns `true`, or returns `false` with no write.
++- Done when: AC5 and AC6 tests are green, plus everything from W3.
++
++### W5 — Automatic promotion on cancel
++- Covers: AC7, AC8.
++- Files: `src/service.ts` only (private promotion step called by `cancelBooking` after a successful cancel; `cancelBooking` still returns `true`/`false` as before).
++- Behaviour:
++  - Take the entries for the freed slot in `seq` order.
++  - For each, build a `Booking` and run `validateBooking` against current bookings, with the entry's `groupSize`.
++  - The first entry with no errors is saved as an active booking and removed from the waitlist; later entries are untouched.
++  - Entries that fail any rule are skipped and kept.
++  - If none pass, nothing changes.
++  - Share booking-id generation with `createBooking` through a small private helper, with no change in behaviour.
++- Done when: all W1 tests are green, `npm test` and `npm run lint` pass, and `git status` shows no change under `data/`.
++
++## Notes and risks
++- The `run-tests` hook runs the full suite after every `.ts` edit outside `tests/`, and exits 2 on failure. Until W5 lands, the red AC tests make that hook report failures after each src edit. Read the output for the AC subset the task owns.
++- The `protect-files` hook blocks `data/*.json`; W1 must not try to write there.
+diff --git a/docs/specs/0003-waitlist.draft.md b/docs/specs/0003-waitlist.draft.md
+deleted file mode 100644
+index 92adc59..0000000
+--- a/docs/specs/0003-waitlist.draft.md
++++ /dev/null
+@@ -1,38 +0,0 @@
+-# Spec 0003 — Waitlist (DRAFT)
+-
+-Status: Draft · Owner: <your pair> · issue: #3
+-
+-> This is a first draft, written quickly from issue #3. It is **not ready to implement**:
+-> some criteria are vague, some cases are missing and the open questions are still open.
+-> Session 4 starts here — refine it before anyone writes code.
+-
+-## Background
+-During exam period every room is booked in advance, but many bookings are cancelled at the
+-last minute and the room sits empty.
+-
+-## Goal
+-When someone cancels, the room goes to a student who was waiting for it.
+-
+-## Use cases
+-1. A student joins the waitlist for a room that is taken.
+-2. A student sees their place in line.
+-3. A student leaves the waitlist.
+-4. Someone cancels, and the next student in line gets the room.
+-
+-## Acceptance criteria
+-- **Given** a room is taken, **when** a student joins the waitlist, **then** they are on the list.
+-- **Given** students are waiting, **when** the booking is cancelled, **then** the next student gets the room.
+-- A student can leave the waitlist.
+-- The daily limit still applies.
+-
+-## Impact on the code
+-Probably `models`, `store` and `service`. Not decided yet.
+-
+-## Non-goals
+-- Notifications (email/SMS).
+-
+-## Open questions
+-- [ ] What happens if the next student's group is bigger than the room?
+-- [ ] Is the waitlist for an exact time or for a range?
+-- [ ] How far in advance does a waitlist close?
+-- [ ] What happens if the next student would break the 2-bookings-per-day limit?
+diff --git a/docs/specs/0003-waitlist.md b/docs/specs/0003-waitlist.md
+new file mode 100644
+index 0000000..16aa864
+--- /dev/null
++++ b/docs/specs/0003-waitlist.md
+@@ -0,0 +1,60 @@
++# Spec 0003 — Waitlist
++
++Status: Approved · Owner: roombook team · issue: #3
++
++## Background
++During exam period every room is booked in advance, but many bookings are cancelled at the last minute and the room sits empty. Today a cancelled slot is only taken if a student happens to check again (issue #3, Student Union).
++
++## Goal
++When a booking is cancelled, the slot goes immediately to the first waiting student who is allowed to have it, with no manual step by the librarian.
++
++## Use cases
++1. A student wants to join the waitlist for a taken room, for an exact slot, so that they get it if it is cancelled.
++2. A student wants to see their place in line so that they know how likely they are to get the room.
++3. A student wants to leave the waitlist so that they no longer get a room they don't need.
++4. A student at the front of the line gets the room automatically when someone cancels, so that nobody has to re-check.
++
++## Definitions
++- **Slot**: room + day + exact start + exact end. A waitlist entry matches only a booking with the same room, day, start and end.
++- **Taken**: an active (not cancelled) booking in the same room overlaps the slot (rule R3).
++- **Position**: 1-based place among the entries of the same slot, ordered by join order (a sequence number assigned when joining, not a timestamp).
++- **Entry**: `{ id, roomId, studentId, start, end, groupSize, seq }`.
++
++## Acceptance criteria
++Every criterion becomes at least one test.
++
++- **AC1** — **Given** a slot is taken, **when** a student joins the waitlist for exactly that slot, **then** an entry is created and the student's position is returned (1 if the line was empty).
++- **AC2** — **Given** a slot is not taken, **when** a student joins the waitlist for it, **then** it fails with `NOT_FULL` and no entry is created.
++- **AC3** — **Given** a slot is taken and a room has capacity 2, **when** a group of 3 joins the waitlist, **then** it fails with `OVER_CAPACITY` and no entry is created.
++- **AC4** — **Given** a student is already waiting for a slot, **when** the same student joins the same slot again, **then** it fails with `ALREADY_WAITING` and the original entry and its position are unchanged.
++- **AC5** — **Given** students A, B, C joined the same slot in that order, **when** each asks for their position, **then** they get 1, 2, 3; **and** a student who is not waiting for that slot gets "not on the list".
++- **AC6** — **Given** students A, B, C are waiting, **when** B leaves, **then** B's entry is removed, C's position becomes 2 and A's stays 1; **and** leaving when not on the list changes nothing and reports that nothing was removed.
++- **AC7** — **Given** students are waiting for a slot, **when** its booking is cancelled, **then** the first student who passes all booking rules gets an active booking for that slot immediately, their entry is removed, and the other entries keep their order.
++- **AC8** — **Given** the first student in line already has 2 active bookings that day, **when** the slot is cancelled, **then** that student is skipped and keeps their place, and the next student who passes all rules gets the room; **and** if nobody passes, the room stays free and all entries remain.
++
++## Impact on the code
++- `src/models.ts`: new `WaitlistEntry` interface (fields above).
++- `src/store.ts`: `Store` gains `loadWaitlist(): WaitlistEntry[]` and `saveWaitlist(entries: WaitlistEntry[]): void`; implemented in `MemoryStore` and in `JsonStore` (`waitlist.json`, same snake_case style as `bookings.json`). See ADR 0001.
++- `src/service.ts`:
++  - `joinWaitlist(roomId, studentId, start, end, groupSize = 1): { entry: WaitlistEntry; position: number }`, throws `WaitlistError` with code `NOT_FULL`, `OVER_CAPACITY` or `ALREADY_WAITING`.
++  - `waitlistPosition(roomId, studentId, start, end): number | null`.
++  - `leaveWaitlist(roomId, studentId, start, end): boolean`.
++  - `cancelBooking` calls a private promotion step after a successful cancel. Promotion walks the entries of the freed slot in `seq` order and tries to create a booking through the same `validateBooking` used by `createBooking`. The first entry with no errors is booked and removed. An entry that fails any rule (for example `DAILY_LIMIT` or `OVERLAP`) is skipped and kept.
++- `src/rules.ts`: no change expected. New error codes `NOT_FULL` and `ALREADY_WAITING` belong to the service (`WaitlistError`), not to booking validation. `OVER_CAPACITY` is reused.
++- Tests: `tests/service.test.ts` (or a new `tests/waitlist.test.ts`) using `MemoryStore`. Nothing in `data/` is touched.
++
++## Non-goals
++Not part of version 1, even if related:
++- Notifications (email/SMS).
++- A closing time for the waitlist (no cut-off before the slot).
++- Waitlisting for a range of times or "any room"; only exact slots.
++- A confirm/decline step for the student; promotion is automatic.
++- Checking the daily limit when joining (it is checked only at promotion).
++- Validating opening hours and length when joining; an invalid slot just never gets promoted.
++- Removing entries whose slot is in the past, or entries when the slot's booking is never cancelled.
++- Triggers other than `cancelBooking` (admin tools, expiry, recurring bookings).
++- CLI commands for join, position and leave; version 1 is the service layer only.
++- Changing the group size of an existing entry.
++
++## Open questions
++- [ ] `overlaps()` in `src/rules.ts` currently treats back-to-back bookings as overlapping (`<=`), against R3 and issue #1. "Taken" and promotion rely on R3 as written in spec 0000, so issue #1 should be fixed first or alongside this.
+diff --git a/src/rules.ts b/src/rules.ts
+index db92a96..3fce8ae 100644
+--- a/src/rules.ts
++++ b/src/rules.ts
+@@ -24,7 +24,7 @@ export function openingHours(d: Date): { open: number; close: number } | null {
+ 
+ /** True when two time ranges share at least one minute (R3). */
+ export function overlaps(aStart: Date, aEnd: Date, bStart: Date, bEnd: Date): boolean {
+-  return aStart <= bEnd && bStart <= aEnd;
++  return aStart < bEnd && bStart < aEnd;
+ }
+ 
+ const minuteOfDay = (d: Date) => d.getHours() * 60 + d.getMinutes();
+diff --git a/tests/rules.test.ts b/tests/rules.test.ts
+index 18fe8cd..0a534be 100644
+--- a/tests/rules.test.ts
++++ b/tests/rules.test.ts
+@@ -63,3 +63,9 @@ describe("validateBooking", () => {
+     expect(validateBooking(booking({ size: 5 }), r101, [])).toContain("OVER_CAPACITY");
+   });
+ });
++
++describe("issue 001", () => {
++  it("treats back-to-back bookings as non-overlapping (R3)", () => {
++    expect(overlaps(t(SUNDAY, "10:00"), t(SUNDAY, "11:00"), t(SUNDAY, "11:00"), t(SUNDAY, "12:00"))).toBe(false);
++  });
++});
+diff --git a/tests/waitlist.test.ts b/tests/waitlist.test.ts
+new file mode 100644
+index 0000000..a7ae052
+--- /dev/null
++++ b/tests/waitlist.test.ts
+@@ -0,0 +1,202 @@
++import { mkdtempSync, readFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { describe, expect, it } from "vitest";
++import type { WaitlistEntry } from "../src/models.js";
++import { BookingService } from "../src/service.js";
++import { JsonStore, MemoryStore } from "../src/store.js";
++import { SUNDAY, rooms, t } from "./helpers.js";
++
++// Slot under test: R101, Sunday 10:00-11:00, taken by "owner".
++const START = () => t(SUNDAY, "10:00");
++const END = () => t(SUNDAY, "11:00");
++
++function setup() {
++  const store = new MemoryStore(rooms());
++  const svc = new BookingService(store);
++  const owner = svc.createBooking("R101", "owner", START(), END());
++  return { store, svc, owner };
++}
++
++/** Run fn and return what it threw. A TypeError (missing method) is rethrown so the failure names the real cause. */
++function thrown(fn: () => unknown): unknown {
++  try {
++    fn();
++  } catch (e) {
++    if (e instanceof TypeError) throw e;
++    return e;
++  }
++  return undefined;
++}
++
++function expectWaitlistError(err: unknown, code: string) {
++  expect(err).toMatchObject({ name: "WaitlistError", code });
++}
++
++const join_ = (svc: BookingService, student: string, size = 1) =>
++  svc.joinWaitlist("R101", student, START(), END(), size);
++
++describe("waitlist: joining", () => {
++  it("returns position 1 and creates one entry when joining a taken slot, then position 2 for the next student", () => {
++    const { store, svc } = setup();
++    const first = join_(svc, "A");
++    expect(first.position).toBe(1);
++    expect(first.entry).toMatchObject({ roomId: "R101", studentId: "A", groupSize: 1 });
++    expect(first.entry.start.getTime()).toBe(START().getTime());
++    expect(first.entry.end.getTime()).toBe(END().getTime());
++    expect(store.loadWaitlist()).toHaveLength(1);
++
++    expect(join_(svc, "B").position).toBe(2);
++    expect(store.loadWaitlist()).toHaveLength(2);
++  });
++
++  it("rejects joining a free slot with NOT_FULL and creates no entry", () => {
++    const { store, svc } = setup();
++    const err = thrown(() => svc.joinWaitlist("R101", "A", t(SUNDAY, "14:00"), t(SUNDAY, "15:00")));
++    expectWaitlistError(err, "NOT_FULL");
++    expect(store.loadWaitlist()).toEqual([]);
++  });
++
++  it("rejects a group larger than the room capacity with OVER_CAPACITY and creates no entry", () => {
++    const store = new MemoryStore(rooms());
++    const svc = new BookingService(store);
++    svc.createBooking("R102", "owner", START(), END());
++    const err = thrown(() => svc.joinWaitlist("R102", "A", START(), END(), 3));
++    expectWaitlistError(err, "OVER_CAPACITY");
++    expect(store.loadWaitlist()).toEqual([]);
++  });
++
++  it("rejects the same student joining the same slot twice with ALREADY_WAITING and keeps the original entry and position", () => {
++    const { store, svc } = setup();
++    const original = join_(svc, "A");
++    join_(svc, "B");
++    const before = store.loadWaitlist();
++
++    const err = thrown(() => join_(svc, "A"));
++    expectWaitlistError(err, "ALREADY_WAITING");
++    expect(store.loadWaitlist()).toEqual(before);
++    expect(svc.waitlistPosition("R101", "A", START(), END())).toBe(1);
++    expect(store.loadWaitlist()[0].id).toBe(original.entry.id);
++  });
++});
++
++describe("waitlist: position and leaving", () => {
++  it("gives positions 1, 2, 3 in join order and null to a student who is not waiting", () => {
++    const { svc } = setup();
++    join_(svc, "A");
++    join_(svc, "B");
++    join_(svc, "C");
++    expect(svc.waitlistPosition("R101", "A", START(), END())).toBe(1);
++    expect(svc.waitlistPosition("R101", "B", START(), END())).toBe(2);
++    expect(svc.waitlistPosition("R101", "C", START(), END())).toBe(3);
++    expect(svc.waitlistPosition("R101", "D", START(), END())).toBeNull();
++  });
++
++  it("moves later students up when someone leaves", () => {
++    const { store, svc } = setup();
++    join_(svc, "A");
++    join_(svc, "B");
++    join_(svc, "C");
++    expect(svc.leaveWaitlist("R101", "B", START(), END())).toBe(true);
++    expect(store.loadWaitlist().map((e) => e.studentId)).toEqual(["A", "C"]);
++    expect(svc.waitlistPosition("R101", "A", START(), END())).toBe(1);
++    expect(svc.waitlistPosition("R101", "C", START(), END())).toBe(2);
++    expect(svc.waitlistPosition("R101", "B", START(), END())).toBeNull();
++  });
++
++  it("returns false and changes nothing when leaving without being on the list", () => {
++    const { store, svc } = setup();
++    join_(svc, "A");
++    const before = store.loadWaitlist();
++    expect(svc.leaveWaitlist("R101", "Z", START(), END())).toBe(false);
++    expect(store.loadWaitlist()).toEqual(before);
++  });
++});
++
++describe("waitlist: promotion on cancel", () => {
++  it("books the first student in line when the slot is cancelled, removes their entry and keeps the others in order", () => {
++    const { store, svc, owner } = setup();
++    join_(svc, "A");
++    join_(svc, "B");
++    join_(svc, "C");
++
++    expect(svc.cancelBooking(owner.id)).toBe(true);
++
++    const active = store.loadBookings().filter((b) => !b.cancelled);
++    expect(active).toHaveLength(1);
++    expect(active[0]).toMatchObject({ roomId: "R101", studentId: "A", groupSize: 1, cancelled: false });
++    expect(active[0].start.getTime()).toBe(START().getTime());
++    expect(active[0].end.getTime()).toBe(END().getTime());
++
++    expect(store.loadWaitlist().map((e) => e.studentId)).toEqual(["B", "C"]);
++    expect(svc.waitlistPosition("R101", "B", START(), END())).toBe(1);
++    expect(svc.waitlistPosition("R101", "C", START(), END())).toBe(2);
++    expect(svc.waitlistPosition("R101", "A", START(), END())).toBeNull();
++  });
++
++  it("skips a student who is at the daily limit, keeps their place, and books the next student", () => {
++    const { store, svc, owner } = setup();
++    // A already has 2 active bookings that day (other room, not adjacent to the slot).
++    svc.createBooking("R201", "A", t(SUNDAY, "08:00"), t(SUNDAY, "09:00"));
++    svc.createBooking("R201", "A", t(SUNDAY, "13:00"), t(SUNDAY, "14:00"));
++    join_(svc, "A");
++    join_(svc, "B");
++
++    svc.cancelBooking(owner.id);
++
++    const taken = store.loadBookings().filter((b) => !b.cancelled && b.roomId === "R101");
++    expect(taken.map((b) => b.studentId)).toEqual(["B"]);
++    expect(store.loadWaitlist().map((e) => e.studentId)).toEqual(["A"]);
++    expect(svc.waitlistPosition("R101", "A", START(), END())).toBe(1);
++  });
++
++  it("leaves the room free and keeps every entry when nobody in line passes the rules", () => {
++    const { store, svc, owner } = setup();
++    svc.createBooking("R201", "A", t(SUNDAY, "08:00"), t(SUNDAY, "09:00"));
++    svc.createBooking("R201", "A", t(SUNDAY, "13:00"), t(SUNDAY, "14:00"));
++    svc.createBooking("R201", "B", t(SUNDAY, "15:00"), t(SUNDAY, "16:00"));
++    svc.createBooking("R201", "B", t(SUNDAY, "18:00"), t(SUNDAY, "19:00"));
++    join_(svc, "A");
++    join_(svc, "B");
++    const entriesBefore = store.loadWaitlist();
++
++    expect(svc.cancelBooking(owner.id)).toBe(true);
++
++    expect(store.loadBookings().filter((b) => !b.cancelled && b.roomId === "R101")).toEqual([]);
++    expect(store.loadWaitlist()).toEqual(entriesBefore);
++  });
++});
++
++describe("waitlist: JsonStore", () => {
++  const entry = (): WaitlistEntry => ({
++    id: "w1",
++    roomId: "R101",
++    studentId: "A",
++    start: START(),
++    end: END(),
++    groupSize: 3,
++    seq: 7,
++  });
++
++  it("round-trips waitlist entries and writes waitlist.json in snake_case", () => {
++    const dir = mkdtempSync(join(tmpdir(), "roombook-"));
++    const store = new JsonStore(dir);
++    store.saveWaitlist([entry()]);
++
++    const loaded = store.loadWaitlist();
++    expect(loaded).toHaveLength(1);
++    expect(loaded[0]).toMatchObject({ id: "w1", roomId: "R101", studentId: "A", groupSize: 3, seq: 7 });
++    expect(loaded[0].start.getTime()).toBe(START().getTime());
++    expect(loaded[0].end.getTime()).toBe(END().getTime());
++
++    const raw = JSON.parse(readFileSync(join(dir, "waitlist.json"), "utf8"));
++    expect(raw).toEqual([
++      { id: "w1", room_id: "R101", student_id: "A", start: `${SUNDAY}T10:00`, end: `${SUNDAY}T11:00`, group_size: 3, seq: 7 },
++    ]);
++  });
++
++  it("loads a missing waitlist.json as an empty list", () => {
++    const dir = mkdtempSync(join(tmpdir(), "roombook-"));
++    expect(new JsonStore(dir).loadWaitlist()).toEqual([]);
++  });
++});
